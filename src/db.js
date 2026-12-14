@@ -16,13 +16,20 @@ const DB_PATH = path.join(DB_DIR, 'trust.db');
 
 try { if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true }); } catch (error) { console.error('[db] klasör oluşturulamadı:', error.message); }
 
-// better-sqlite3 yoksa graceful degradasyon
-let Database;
+// Sürücü önceliği: Node'un yerleşik node:sqlite modülü (derleme gerektirmez, Node 22.13+),
+// yoksa isteğe bağlı better-sqlite3. İkisi de yoksa veritabanı özellikleri kapalı kalır.
+let Database = null;
+let driver = 'none';
 try {
-  Database = require('better-sqlite3');
+  ({ DatabaseSync: Database } = require('node:sqlite'));
+  driver = 'node:sqlite';
 } catch {
-  console.warn('[db] better-sqlite3 yüklenemedi — veritabanı devre dışı (in-memory fallback)');
-  Database = null;
+  try {
+    Database = require('better-sqlite3');
+    driver = 'better-sqlite3';
+  } catch {
+    console.warn('[db] SQLite sürücüsü bulunamadı — veritabanı devre dışı');
+  }
 }
 
 let db = null;
@@ -35,8 +42,8 @@ function getDb() {
   if (!Database || dbBroken) return null;
   try {
     db = new Database(DB_PATH);
-    db.pragma('journal_mode = WAL');
-    db.pragma('foreign_keys = ON');
+    db.exec('PRAGMA journal_mode = WAL');
+    db.exec('PRAGMA foreign_keys = ON');
     migrate(db);
     return db;
   } catch (error) {
@@ -50,8 +57,8 @@ function getDb() {
 
 // 'ok' | 'disabled' (modül yok) | 'error' (açılamadı)
 function status() {
-  if (!Database) return { state: 'disabled', error: 'better-sqlite3 yüklenemedi' };
-  return getDb() ? { state: 'ok', error: '' } : { state: 'error', error: dbError };
+  if (!Database) return { state: 'disabled', driver, error: 'SQLite sürücüsü yok' };
+  return getDb() ? { state: 'ok', driver, error: '' } : { state: 'error', driver, error: dbError };
 }
 
 function migrate(db) {

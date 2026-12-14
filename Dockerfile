@@ -1,12 +1,10 @@
-FROM node:20-alpine
+FROM node:22-alpine
 
 WORKDIR /app
 COPY package.json package-lock.json ./
 
-# better-sqlite3 hazır ikili bulunamazsa derlenebilsin diye geçici derleme araçları
-RUN apk add --no-cache --virtual .build-deps python3 make g++ \
- && npm ci --omit=dev --no-audit --no-fund \
- && apk del .build-deps
+# Veritabanı Node'un yerleşik node:sqlite modülünü kullanır: derleme aracı gerekmez
+RUN npm ci --omit=dev --no-audit --no-fund
 
 COPY . .
 
