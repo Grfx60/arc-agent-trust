@@ -1,0 +1,13 @@
+{
+  "env": { "node": true, "es2022": true, "browser": true },
+  "parserOptions": { "ecmaVersion": 2022, "sourceType": "commonjs" },
+  "rules": {
+    "no-unused-vars": ["warn", { "argsIgnorePattern": "^_" }],
+    "no-console": "off",
+    "eqeqeq": "error",
+    "no-eval": "error",
+    "no-var": "error",
+    "prefer-const": "warn",
+    "no-duplicate-keys": "error"
+  }
+}

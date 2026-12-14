@@ -1,6 +1,17 @@
 /** Start the dashboard and API together without relying on a shell-specific command. */
+const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+
+// --- Gerekli dizinleri önceden oluştur ---
+const PROJECT_ROOT = path.resolve(__dirname, '../..');
+for (const dir of ['reports', 'evidence', '.cache', 'logs']) {
+  const full = path.join(PROJECT_ROOT, dir);
+  if (!fs.existsSync(full)) {
+    fs.mkdirSync(full, { recursive: true });
+    console.log(`[start] Created directory: ${dir}`);
+  }
+}
 
 const services = ['dashboard.js', 'live-api.js'].map((file) =>
   spawn(process.execPath, [path.join(__dirname, file)], {

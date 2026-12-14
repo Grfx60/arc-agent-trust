@@ -1,0 +1,266 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Arc Agent Trust API",
+    "description": "On-chain agent trust and risk assessment API for the Arc Testnet. Analyzes agent identity, metadata, activity, and validator signals to produce a normalized trust score (0-100).",
+    "version": "2.0.0",
+    "contact": { "name": "Arc Agent Trust", "url": "https://github.com/Grfx60/arc-agent-trust" },
+    "license": { "name": "MIT" }
+  },
+  "servers": [
+    { "url": "http://localhost:3100", "description": "Local Live API" }
+  ],
+  "tags": [
+    { "name": "analysis",  "description": "Live agent analysis" },
+    { "name": "history",   "description": "Stored analysis history" },
+    { "name": "watchlist", "description": "Monitored agent watchlist" },
+    { "name": "webhooks",  "description": "Alert webhook targets" },
+    { "name": "system",    "description": "Health and metrics" }
+  ],
+  "paths": {
+    "/api/live-agent": {
+      "get": {
+        "tags": ["analysis"],
+        "summary": "Run live trust analysis",
+        "description": "Fetches on-chain identity, metadata, Arcscan data, owner activity, and validation records, then returns a trust score, risk score, confidence, and decision.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "description": "ERC-8004 token ID (numeric, max 15 digits)",
+            "schema": { "type": "string", "pattern": "^\\d{1,15}$", "example": "845265" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Analysis result",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TrustReport" }
+              }
+            }
+          },
+          "400": { "description": "Invalid Agent ID", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "429": { "description": "Rate limit exceeded", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "502": { "description": "Analysis engine error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/history": {
+      "get": {
+        "tags": ["history"],
+        "summary": "Get analysis history for an agent",
+        "parameters": [
+          { "name": "id",    "in": "query", "required": true,  "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "default": 50, "maximum": 500 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "History list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "agentId": { "type": "string" },
+                    "history": { "type": "array", "items": { "$ref": "#/components/schemas/HistoryRow" } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/history/all": {
+      "get": {
+        "tags": ["history"],
+        "summary": "Get all recent analyses across all agents",
+        "parameters": [
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 100, "maximum": 500 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "All analyses",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": { "analyses": { "type": "array", "items": { "$ref": "#/components/schemas/HistoryRow" } } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/watchlist": {
+      "get": {
+        "tags": ["watchlist"],
+        "summary": "List all watched agents",
+        "responses": { "200": { "description": "Watchlist entries" } }
+      },
+      "post": {
+        "tags": ["watchlist"],
+        "summary": "Add agent to watchlist",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["agentId"],
+                "properties": {
+                  "agentId":   { "type": "string" },
+                  "label":     { "type": "string" },
+                  "threshold": { "type": "integer", "description": "Alert when trust score drops below this", "default": 70 },
+                  "interval":  { "type": "integer", "description": "Check interval in seconds", "default": 3600 }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Agent added" } }
+      },
+      "delete": {
+        "tags": ["watchlist"],
+        "summary": "Remove agent from watchlist",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["agentId"], "properties": { "agentId": { "type": "string" } } } } }
+        },
+        "responses": { "200": { "description": "Removed" } }
+      }
+    },
+    "/api/webhooks": {
+      "get": {
+        "tags": ["webhooks"],
+        "summary": "List active webhooks",
+        "responses": { "200": { "description": "Webhook list" } }
+      },
+      "post": {
+        "tags": ["webhooks"],
+        "summary": "Register a new webhook",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                  "url":    { "type": "string", "format": "uri" },
+                  "label":  { "type": "string" },
+                  "events": { "type": "string", "default": "HIGH_RISK,REVIEW", "description": "Comma-separated: HIGH_RISK,REVIEW,TRUST,ALL" },
+                  "secret": { "type": "string", "description": "HMAC-SHA256 signing secret" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Webhook registered" } }
+      },
+      "delete": {
+        "tags": ["webhooks"],
+        "summary": "Remove a webhook",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } } }
+        },
+        "responses": { "200": { "description": "Removed" } }
+      }
+    },
+    "/api/alerts": {
+      "get": {
+        "tags": ["webhooks"],
+        "summary": "Get alert delivery history",
+        "parameters": [
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 100 } }
+        ],
+        "responses": { "200": { "description": "Alert history" } }
+      }
+    },
+    "/api/stats": {
+      "get": {
+        "tags": ["system"],
+        "summary": "Database and system statistics",
+        "responses": { "200": { "description": "Stats object" } }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": ["system"],
+        "summary": "Health check",
+        "responses": { "200": { "description": "ok" } }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error":   { "type": "string" },
+          "details": { "type": "string" }
+        }
+      },
+      "HistoryRow": {
+        "type": "object",
+        "properties": {
+          "id":          { "type": "integer" },
+          "agent_id":    { "type": "string" },
+          "analyzed_at": { "type": "string", "format": "date-time" },
+          "trust_score": { "type": "integer" },
+          "risk_score":  { "type": "integer" },
+          "confidence":  { "type": "integer" },
+          "decision":    { "type": "string", "enum": ["TRUST", "REVIEW", "HIGH_RISK"] },
+          "duration_ms": { "type": "integer" }
+        }
+      },
+      "TrustReport": {
+        "type": "object",
+        "properties": {
+          "version":            { "type": "string" },
+          "agentId":            { "type": "string" },
+          "network":            { "type": "string" },
+          "chainId":            { "type": "integer" },
+          "analyzedAt":         { "type": "string", "format": "date-time" },
+          "analysisDurationMs": { "type": "integer" },
+          "_cached":            { "type": "boolean" },
+          "trust": {
+            "type": "object",
+            "properties": {
+              "score":           { "type": "integer", "minimum": 0, "maximum": 100 },
+              "riskScore":       { "type": "integer", "minimum": 0, "maximum": 100 },
+              "decision":        { "type": "string",  "enum": ["TRUST", "REVIEW", "HIGH_RISK"] },
+              "confidence":      { "type": "integer", "minimum": 0, "maximum": 100 },
+              "evidenceCoverage":{ "type": "number" }
+            }
+          },
+          "validators": {
+            "type": "object",
+            "properties": {
+              "trustFactor":      { "type": "number" },
+              "validatorSummary": { "type": "array", "items": { "type": "object" } }
+            }
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "category":       { "type": "string" },
+                "signal":         { "type": "string" },
+                "status":         { "type": "string", "enum": ["POSITIVE", "NEGATIVE", "UNKNOWN"] },
+                "weight":         { "type": "number" },
+                "originalWeight": { "type": "number" },
+                "validatorFactor":{ "type": "number" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

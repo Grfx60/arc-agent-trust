@@ -2,16 +2,37 @@ const fs = require("fs");
 const path = require("path");
 require("dotenv").config();
 
-let AGENT_ID;
+// Validator ağırlık motoru (graceful — DB yoksa atlar)
+let applyValidatorWeights, extractValidators;
+try {
+  const vw = require('./src/engines/validator-weight');
+  applyValidatorWeights = vw.applyValidatorWeights;
+  extractValidators     = vw.extractValidators;
+} catch { /* opsiyonel bağımlılık */ }
 
-const ARC_API = process.env.ARC_SCAN_API || "https://api-testnet.arc-scan.org";
-const RPC_URL = process.env.ARC_RPC_URL || "https://rpc.testnet.arc.network";
+// DB kalıcı kayıt (graceful)
+let saveAnalysis;
+try { saveAnalysis = require('./src/db').saveAnalysis; } catch { /* opsiyonel */ }
 
-const IDENTITY_REGISTRY =
-  process.env.IDENTITY_REGISTRY || "0x8004A818BFB912233c491871b3d84c89A494BD9e";
+// NEGATIVE sinyal motorları
+const { checkBlacklist, getSeverity } = require('./src/engines/blacklist-engine');
+const { checkSybil }                  = require('./src/engines/sybil-engine');
+const { checkTemporal }               = require('./src/engines/temporal-engine');
 
-const VALIDATION_REGISTRY =
-  process.env.VALIDATOR_REGISTRY || "0x8004Cb1BF31DAf7788923b405b754f57acEB4272";
+// On-chain direkt okuyucu — ArcScan'a bağımlı olmayan RPC okuma
+const { readReputationOnChain, readValidationOnChain, scanAgentEvents } = require('./src/engines/onchain-reader');
+
+// NOT: AGENT_ID artık global değil — analyzeAgent() içinde lokal olarak yönetiliyor.
+// Eş zamanlı birden fazla analiz güvenle çalışabilir.
+
+// Tüm ağ değerleri merkezi config'den — mainnet/testnet otomatik seçilir
+const _cfg = require('./src/config');
+const ARC_API          = _cfg.blockchain.arcScanApi;
+const RPC_URL          = _cfg.blockchain.rpcUrl;
+const IDENTITY_REGISTRY   = _cfg.blockchain.contracts.identityRegistry;
+const VALIDATION_REGISTRY = _cfg.blockchain.contracts.validatorRegistry;
+const _NETWORK_NAME    = _cfg.blockchain.network;
+const _CHAIN_ID        = _cfg.blockchain.chainId;
 
 const REPORT_DIR =
   process.env.REPORT_DIR ||
@@ -182,14 +203,14 @@ function decodeString(result) {
    IDENTITY
 ========================================================= */
 
-async function readIdentity() {
+async function readIdentity(agentId) {
 
   console.log(
     "Reading Identity Registry..."
   );
 
   const tokenId =
-    padUint256(AGENT_ID);
+    padUint256(agentId);
 
   const ownerRaw =
     await ethCall(
@@ -312,7 +333,7 @@ async function resolveMetadata(agentURI) {
    ARCSCAN
 ========================================================= */
 
-async function getAgentData() {
+async function getAgentData(agentId) {
 
   console.log(
     "Reading Arcscan Agent API..."
@@ -321,7 +342,7 @@ async function getAgentData() {
   try {
 
     return await getJson(
-      `${ARC_API}/v1/agents/${AGENT_ID}`
+      `${ARC_API}/v1/agents/${agentId}`
     );
 
   } catch (error) {
@@ -426,6 +447,25 @@ async function getOwnerLogs(owner) {
 
     return await getJson(
       `${ARC_API}/v1/address/${owner}/logs?limit=100`
+    );
+
+  } catch {
+
+    return null;
+
+  }
+
+}
+
+
+async function getValidationData(agentId) {
+
+  console.log("Reading validation data...");
+
+  try {
+
+    return await getJson(
+      `${ARC_API}/v1/agents/${agentId}/validations`
     );
 
   } catch {
@@ -847,42 +887,60 @@ function calculateTrust(evidence) {
 function getDecision({
   trustScore,
   confidence,
-  negativeSignals
+  negativeSignals,
+  blacklistSeverity,
+  criticalNegatives
 }) {
 
   /*
-  Verified adverse evidence
-  has priority.
+  Kara liste — anında HIGH_RISK
   */
-
-  if (
-    negativeSignals > 0 &&
-    trustScore < 55
-  ) {
-
-    return "HIGH_RISK";
-
+  if (blacklistSeverity === 'CRITICAL' || blacklistSeverity === 'HIGH') {
+    return 'HIGH_RISK';
   }
-
 
   /*
-  Strong trust requires
-  both score AND confidence.
+  3+ kritik NEGATIVE sinyal — HIGH_RISK
   */
-
-  if (
-    trustScore >= 80 &&
-    confidence >= 70 &&
-    negativeSignals === 0
-  ) {
-
-    return "TRUST";
-
+  if (criticalNegatives >= 3) {
+    return 'HIGH_RISK';
   }
 
+  /*
+  Verified adverse evidence + düşük trust
+  */
+  if (negativeSignals > 0 && trustScore < 50) {
+    return 'HIGH_RISK';
+  }
 
-  return "REVIEW";
+  /*
+  Orta şiddette olumsuz kanıt — REVIEW
+  */
+  if (negativeSignals > 0 && trustScore < 70) {
+    return 'REVIEW';
+  }
 
+  /*
+  Gri listede veya orta şiddet kara liste — REVIEW
+  */
+  if (blacklistSeverity === 'MODERATE') {
+    return 'REVIEW';
+  }
+
+  /*
+  Strong trust requires score, confidence, zero negatives.
+  Confidence eşiği 50 — ArcScan API unavailable olsa bile ulaşılabilir.
+  */
+  if (
+    trustScore >= 80 &&
+    confidence >= 50 &&
+    negativeSignals === 0 &&
+    blacklistSeverity === 'NONE'
+  ) {
+    return 'TRUST';
+  }
+
+  return 'REVIEW';
 }
 
 
@@ -896,7 +954,9 @@ async function analyzeAgent(agentId) {
     throw new Error("Agent ID must contain numbers only.");
   }
 
-  AGENT_ID = String(agentId);
+  // Tüm state lokal — eş zamanlı analizler birbirini etkilemez
+  const localId = String(agentId);
+  const startTime = Date.now();
 
   if (!fs.existsSync(REPORT_DIR)) {
     fs.mkdirSync(REPORT_DIR, { recursive: true });
@@ -915,7 +975,7 @@ async function analyzeAgent(agentId) {
   console.log("");
 
   console.log(
-    `Agent: ${AGENT_ID}`
+    `Agent: ${localId}`
   );
 
   console.log(
@@ -929,7 +989,7 @@ async function analyzeAgent(agentId) {
   */
 
   const identity =
-    await readIdentity();
+    await readIdentity(localId);
 
   console.log("");
 
@@ -961,7 +1021,14 @@ async function analyzeAgent(agentId) {
   */
 
   const agentData =
-    await getAgentData();
+    await getAgentData(localId);
+
+  // API durum takibi — raporda şeffaf gösterim
+  const apiStatus = {
+    rpc:        identity.owner !== null ? 'ok' : 'error',
+    arcscan:    agentData ? 'ok' : 'unavailable',
+    validation: 'pending'
+  };
 
   /*
   OWNER
@@ -1000,10 +1067,37 @@ async function analyzeAgent(agentId) {
     );
 
   /*
+  VALIDATION
+  */
+
+  const validationData =
+    await getValidationData(localId);
+
+  apiStatus.validation = validationData ? 'ok' : 'unavailable';
+
+  /*
+  ON-CHAIN DIREKT OKUMA (ArcScan'a bağımlı değil)
+  */
+
+  console.log("Reading Reputation Registry (on-chain)...");
+  const [onChainRep, onChainVal, onChainEvents] = await Promise.allSettled([
+    readReputationOnChain(localId),
+    readValidationOnChain(localId),
+    scanAgentEvents(localId),
+  ]);
+
+  const repData = onChainRep.status  === 'fulfilled' ? onChainRep.value  : null;
+  const valData = onChainVal.status  === 'fulfilled' ? onChainVal.value  : null;
+  const evtData = onChainEvents.status === 'fulfilled' ? onChainEvents.value : null;
+
+  apiStatus.reputationRegistry = repData && !repData.error ? 'ok' : 'unavailable';
+  apiStatus.validationRegistry = valData && !valData.error ? 'ok' : 'unavailable';
+
+  /*
   EVIDENCE
   */
 
-  const evidence =
+  let evidence =
     buildEvidence({
       identity,
       metadata,
@@ -1013,6 +1107,85 @@ async function analyzeAgent(agentId) {
       facts,
       logs
     });
+
+  /*
+  ── ON-CHAIN REPUTATION & VALIDATION SİNYALLERİ ──
+  */
+
+  // Reputation Registry
+  if (repData && !repData.error) {
+    if (repData.feedbackCount > 0) {
+      if (repData.averageScore !== null && repData.averageScore > 0) {
+        evidence.push({ category: 'reputation', signal: 'POSITIVE_REPUTATION_SCORE', status: 'POSITIVE', weight: 20, detail: `${repData.feedbackCount} feedback, avg=${repData.averageScore}` });
+      } else if (repData.averageScore !== null && repData.averageScore < 0) {
+        evidence.push({ category: 'reputation', signal: 'NEGATIVE_REPUTATION_SCORE', status: 'NEGATIVE', weight: 25, severity: 'HIGH', detail: `Avg score: ${repData.averageScore}` });
+      } else {
+        evidence.push({ category: 'reputation', signal: 'FEEDBACK_EXISTS_NO_SCORE', status: 'UNKNOWN', weight: 10, detail: `${repData.feedbackCount} feedbacks` });
+      }
+    } else {
+      evidence.push({ category: 'reputation', signal: 'NO_REPUTATION_FEEDBACK', status: 'UNKNOWN', weight: 10 });
+    }
+  }
+
+  // Validation Registry
+  if (valData && !valData.error) {
+    if (valData.validationCount > 0) {
+      evidence.push({ category: 'validation', signal: 'ONCHAIN_VALIDATIONS_FOUND', status: 'POSITIVE', weight: 15, detail: `${valData.validationCount} validations` });
+    } else {
+      evidence.push({ category: 'validation', signal: 'NO_ONCHAIN_VALIDATIONS', status: 'UNKNOWN', weight: 15 });
+    }
+  }
+
+  // Event sinyalleri
+  if (evtData && !evtData.error) {
+    if (evtData.registered) {
+      evidence.push({ category: 'identity', signal: 'REGISTRATION_EVENT_FOUND', status: 'POSITIVE', weight: 10, detail: `Block ${evtData.registered.blockNumber}` });
+    }
+    if (evtData.feedbacks.length > 0) {
+      evidence.push({ category: 'reputation', signal: 'RECENT_FEEDBACK_EVENTS', status: 'POSITIVE', weight: 10, detail: `${evtData.feedbacks.length} recent events` });
+    }
+    if (evtData.validations.length > 0) {
+      evidence.push({ category: 'validation', signal: 'RECENT_VALIDATION_EVENTS', status: 'POSITIVE', weight: 10, detail: `${evtData.validations.length} recent events` });
+    }
+  }
+
+  /*
+  ── NEGATIVE SİNYAL MOTORLARI ──
+  */
+
+  // 1. Kara liste kontrolü
+  console.log("Running blacklist check...");
+  const blacklistSignals = checkBlacklist(localId, identity.owner, agentData);
+  evidence = evidence.concat(blacklistSignals);
+
+  // 2. Sybil tespiti
+  console.log("Running Sybil detection...");
+  const sybilSignals = await checkSybil(localId, identity.owner, ownerData);
+  evidence = evidence.concat(sybilSignals);
+
+  // 3. Temporal analiz
+  console.log("Running temporal analysis...");
+  const temporalSignals = checkTemporal(activity, ownerData);
+  evidence = evidence.concat(temporalSignals);
+
+  // Kara liste şiddeti
+  const blacklistSeverity = getSeverity(blacklistSignals);
+
+  /*
+  VALIDATOR AĞIRLIK MOTORU
+  */
+
+  let validatorInfo = { trustFactor: 1.0, validatorSummary: [] };
+
+  if (applyValidatorWeights && extractValidators) {
+    const validators = extractValidators(validationData);
+    if (validators.length > 0) {
+      const result = await applyValidatorWeights(evidence, validators);
+      evidence           = result.adjustedEvidence;
+      validatorInfo      = { trustFactor: result.trustFactor, validatorSummary: result.validatorSummary };
+      console.log(`Validator weight applied: ${validators.length} validators, factor=${result.trustFactor}`);
+    }
+  }
 
   /*
   SCORE
@@ -1030,15 +1203,20 @@ async function analyzeAgent(agentId) {
         "NEGATIVE"
     ).length;
 
+  const criticalNegatives =
+    evidence.filter(
+      item =>
+        item.status === "NEGATIVE" &&
+        (item.severity === "CRITICAL" || item.severity === "HIGH")
+    ).length;
+
   const decision =
     getDecision({
-      trustScore:
-        scoring.trustScore,
-
-      confidence:
-        scoring.confidence,
-
-      negativeSignals
+      trustScore:       scoring.trustScore,
+      confidence:       scoring.confidence,
+      negativeSignals,
+      blacklistSeverity,
+      criticalNegatives
     });
 
   /*
@@ -1069,21 +1247,25 @@ async function analyzeAgent(agentId) {
   REPORT
   */
 
+  const analysisDurationMs = Date.now() - startTime;
+
   const report = {
 
     version: "v66",
 
     agentId:
-      AGENT_ID,
+      localId,
 
     network:
-      "Arc Testnet",
+      _NETWORK_NAME,
 
     chainId:
-      5042002,
+      _CHAIN_ID,
 
     analyzedAt:
       new Date().toISOString(),
+
+    analysisDurationMs,
 
     registries: {
 
@@ -1132,6 +1314,16 @@ async function analyzeAgent(agentId) {
 
     },
 
+    validationData,
+
+    onChain: {
+      reputation: repData,
+      validation: valData,
+      events:     evtData,
+    },
+
+    validators: validatorInfo,
+
     trust: {
 
       score:
@@ -1158,16 +1350,30 @@ async function analyzeAgent(agentId) {
 
     safety: {
 
-      fraud:
-        "NOT_ESTABLISHED",
+      fraud: blacklistSeverity !== 'NONE'
+        ? blacklistSeverity === 'CRITICAL' ? 'HIGH_RISK' : 'POSSIBLE'
+        : 'NOT_ESTABLISHED',
 
-      maliciousness:
-        "NOT_ESTABLISHED",
+      maliciousness: criticalNegatives >= 2
+        ? 'POSSIBLE'
+        : 'NOT_ESTABLISHED',
 
-      manipulation:
-        "NOT_ESTABLISHED"
+      manipulation: evidence.some(e => e.signal === 'BURST_PATTERN_DETECTED')
+        ? 'POSSIBLE'
+        : 'NOT_ESTABLISHED',
+
+      sybil: evidence.some(e => e.signal === 'SYBIL_PATTERN_DETECTED')
+        ? 'DETECTED'
+        : evidence.some(e => e.signal === 'SYBIL_SUSPICIOUS_CLUSTER')
+          ? 'SUSPECTED'
+          : 'NOT_ESTABLISHED',
+
+      blacklistSeverity,
+      criticalNegativeCount: criticalNegatives
 
     },
+
+    apiStatus,
 
     status:
       "LIVE_ANALYSIS_COMPLETE"
@@ -1176,13 +1382,21 @@ async function analyzeAgent(agentId) {
 
 
   /*
-  SAVE
+  SAVE TO DB
+  */
+
+  if (saveAnalysis) {
+    try { saveAnalysis(report); } catch (e) { console.warn('DB save failed:', e.message); }
+  }
+
+  /*
+  SAVE TO FILE
   */
 
   const output =
     path.join(
       REPORT_DIR,
-      `agent-live-${AGENT_ID}-v66.json`
+      `agent-live-${localId}-v66.json`
     );
 
   if (!process.env.VERCEL || process.env.SAVE_REPORTS === "true") {
@@ -1214,7 +1428,7 @@ async function analyzeAgent(agentId) {
   console.log("");
 
   console.log(
-    `Agent: ${AGENT_ID}`
+    `Agent: ${localId}`
   );
 
   console.log(

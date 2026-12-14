@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arc Agent Trust — API Docs</title>
+<link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0d0f14; font-family: 'DM Sans', system-ui, sans-serif; }
+  #header {
+    background: linear-gradient(135deg, #0d0f14 0%, #131720 100%);
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+    padding: 18px 32px;
+    display: flex; align-items: center; gap: 16px;
+  }
+  #header a { color: #7dd3fc; font-size: 13px; text-decoration: none; }
+  #header a:hover { text-decoration: underline; }
+  #header h1 { color: #f0f4ff; font-size: 18px; font-weight: 700; flex: 1; }
+  .badge {
+    background: rgba(99,102,241,0.2); color: #818cf8;
+    border: 1px solid rgba(99,102,241,0.3);
+    border-radius: 6px; padding: 2px 8px; font-size: 12px; font-weight: 600;
+  }
+  #swagger-ui { max-width: 1200px; margin: 0 auto; padding: 24px; }
+  .swagger-ui .topbar { display: none; }
+  .swagger-ui { filter: invert(0); }
+  .swagger-ui .info .title { color: #f0f4ff !important; }
+  .swagger-ui .scheme-container { background: #1a1f2e !important; }
+</style>
+</head>
+<body>
+<div id="header">
+  <h1>Arc Agent Trust — API Referansı</h1>
+  <span class="badge">v2.0.0</span>
+  <a href="/">← Dashboard</a>
+</div>
+<div id="swagger-ui"></div>
+<script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+<script>
+  SwaggerUIBundle({
+    url: '/openapi.json',
+    dom_id: '#swagger-ui',
+    presets: [SwaggerUIBundle.presets.apis, SwaggerUIBundle.SwaggerUIStandalonePreset],
+    layout: 'BaseLayout',
+    deepLinking: true,
+    tryItOutEnabled: true,
+    displayRequestDuration: true,
+    defaultModelsExpandDepth: 2,
+    defaultModelExpandDepth: 2
+  });
+</script>
+</body>
+</html>

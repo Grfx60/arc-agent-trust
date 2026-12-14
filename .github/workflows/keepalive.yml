@@ -1,0 +1,26 @@
+# Render ücretsiz planda site 15 dakika işlem görmezse uykuya geçer ve ilk açılış
+# yaklaşık 17 saniye sürer. Bu iş siteyi periyodik olarak uyandırır.
+#
+# Kurulum: GitHub'da Settings > Secrets and variables > Actions > Variables bölümüne
+# SITE_URL adında bir değişken ekle (örn. https://arc-agent-trust.onrender.com).
+# Değişken tanımlı değilse iş hiçbir şey yapmaz.
+#
+# Not: GitHub zamanlanmış işleri gecikebilir, bu yüzden tam garanti vermez.
+# Kalıcı çözüm Render'da ücretli bir plana geçmektir.
+name: keepalive
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: ${{ vars.SITE_URL != '' }}
+    steps:
+      - name: Ping /health
+        run: curl --fail --silent --show-error --max-time 60 "${{ vars.SITE_URL }}/health" > /dev/null

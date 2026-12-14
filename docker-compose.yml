@@ -1,0 +1,80 @@
+version: '3.9'
+
+# Arc Agent Trust — Docker Compose
+# Kullanım: docker compose up --build
+# Dashboard: http://localhost:3000
+# Live API:  http://localhost:3100
+# API Docs:  http://localhost:3000/docs.html
+
+services:
+
+  # ── Live Trust Engine API ──────────────────────────────────────────────
+  live-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: arc-agent-trust:latest
+    container_name: arc-live-api
+    command: node src/servers/live-api.js
+    ports:
+      - "3100:3100"
+    environment:
+      - NODE_ENV=production
+      - LIVE_API_PORT=3100
+      - LIVE_API_HOST=0.0.0.0
+      - ARC_RPC_URL=${ARC_RPC_URL:-https://rpc.testnet.arc.network}
+      - ARC_SCAN_API=${ARC_SCAN_API:-https://api-testnet.arc-scan.org}
+      - IDENTITY_REGISTRY=${IDENTITY_REGISTRY:-0x8004A818BFB912233c491871b3d84c89A494BD9e}
+      - VALIDATOR_REGISTRY=${VALIDATOR_REGISTRY:-0x8004Cb1BF31DAf7788923b405b754f57acEB4272}
+      - CORS_ORIGIN=${CORS_ORIGIN:-*}
+      - DB_DIR=/app/data
+      - REPORT_DIR=/app/reports
+    volumes:
+      - trust_data:/app/data
+      - trust_reports:/app/reports
+      - trust_cache:/app/.cache
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3100/health', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  # ── Dashboard ──────────────────────────────────────────────────────────
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: arc-agent-trust:latest
+    container_name: arc-dashboard
+    command: node src/servers/dashboard.js
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - DASHBOARD_PORT=3000
+      - DASHBOARD_HOST=0.0.0.0
+      - LIVE_API_PORT=3100
+      - LIVE_API_PROXY_HOST=live-api
+      - REPORT_DIR=/app/reports
+    volumes:
+      - trust_reports:/app/reports
+    depends_on:
+      live-api:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/health', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  trust_data:
+    driver: local
+  trust_reports:
+    driver: local
+  trust_cache:
+    driver: local

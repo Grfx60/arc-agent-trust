@@ -26,6 +26,8 @@ Thumbs.db
 
 # Development
 .env.development
+.env.production
+.env.staging
 dist/
 build/
 
@@ -41,3 +43,7 @@ coverage/
 
 # Generated test reports
 test-summary-*.json
+
+# Çalışma zamanı verisi (sunucu üretir, repoya girmez)
+.db/
+data/
