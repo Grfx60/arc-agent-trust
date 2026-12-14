@@ -1226,7 +1226,7 @@ async function runAnalysis(agentId, container) {
   const btn = document.getElementById('analyzeBtn');
 
   if (!agentId) { showError('Agent ID boş olamaz.', container); return null; }
-  if (!/^\d+$/.test(agentId) || agentId.length > 15) { showError('Geçersiz Agent ID.', container); return null; }
+  if (!/^\d+$/.test(agentId) || agentId.length > 78) { showError('Geçersiz Agent ID.', container); return null; }
 
   if (btn) btn.disabled = true;
   container.innerHTML = buildLoadingHtml(agentId);

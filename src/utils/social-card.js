@@ -22,6 +22,12 @@ const LABELS = {
 };
 const SHORT = { TRUST: 'Güvenilir', REVIEW: 'İnceleme', HIGH_RISK: 'Yüksek risk', NONE: 'Analiz yok' };
 
+// 78 haneye kadar uzun kimlikler görselde kısaltılır
+function shown(id) {
+  const t = String(id);
+  return t.length > 14 ? `${t.slice(0, 6)}…${t.slice(-6)}` : t;
+}
+
 function xml(value) {
   return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -53,7 +59,7 @@ function cardSvg(agentId, summary, network) {
   <rect x="0" y="0" width="14" height="630" fill="${color}"/>
   <g font-family="Space Grotesk">
     <text x="72" y="96" font-size="26" fill="#acc6e9" letter-spacing="4">ARC AGENT TRUST</text>
-    <text x="72" y="214" font-size="104" font-weight="700" fill="#f9faf3">Agent #${xml(agentId)}</text>
+    <text x="72" y="214" font-size="${shown(agentId).length > 10 ? 72 : 104}" font-weight="700" fill="#f9faf3">Agent #${xml(shown(agentId))}</text>
     <text x="72" y="300" font-size="54" font-weight="600" fill="${color}">${xml(LABELS[key])}</text>
     ${stat(72, 'GÜVEN SKORU', trust)}
     ${stat(432, 'RİSK SKORU', risk)}
@@ -71,7 +77,7 @@ function badgeSvg(agentId, summary) {
   const lw = Math.round(left.length * 6.6 + 16);
   const rw = Math.round(right.length * 6.6 + 16);
   const w = lw + rw;
-  const label = `${left}: Agent #${agentId} ${right}`;
+  const label = `${left}: Agent #${shown(agentId)} ${right}`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="22" role="img" aria-label="${xml(label)}">
   <title>${xml(label)}</title>
   <rect width="${lw}" height="22" rx="4" fill="#1f2f44"/>

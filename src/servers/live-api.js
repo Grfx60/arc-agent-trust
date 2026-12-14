@@ -9,16 +9,41 @@ const { addToBlacklist, addToGreylist, removeFromBlacklist, listBlacklist } = re
 const { generateReportHTML } = require('../utils/pdf-report');
 const { isProtectedPath, checkAdmin, validateWebhookUrl } = require('../utils/admin-auth');
 const { readIdentityOnChain, ethBlockNumber } = require('../engines/onchain-reader');
+const reportRepository = require('../report-repository');
+const { isValidAgentId, normalizeAgentId } = require('../agent-id');
 
 const { port: PORT, host: HOST } = config.servers.liveApi;
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
 const REQUEST_LIMIT      = 100;
-const AGENT_ID_MAX_LENGTH = 15;
+const configuredConcurrency = Number.parseInt(process.env.MAX_CONCURRENT_ANALYSES || '2', 10);
+const MAX_CONCURRENT_ANALYSES = Number.isInteger(configuredConcurrency) && configuredConcurrency > 0 ? configuredConcurrency : 2;
+let activeAnalyses = 0;
 const REQUEST_WINDOW_MS  = 60_000;
 const requestsByIp       = new Map();
 
 // Motor doğrudan require ile yükleniyor — subprocess overhead yok
-const { analyzeAgent } = require(path.join(PROJECT_ROOT, 'agent-trust-v66.js'));
+const { analyzeAgent: runEngine } = require(path.join(PROJECT_ROOT, 'agent-trust-v66.js'));
+
+// Motor çağrısı: eşzamanlılık sınırı + kalıcı rapor kaydı (PostgreSQL ya da dosya)
+async function analyzeAgent(agentId) {
+  if (activeAnalyses >= MAX_CONCURRENT_ANALYSES) {
+    const error = new Error('Analysis capacity is temporarily unavailable.');
+    error.code = 'ANALYSIS_CAPACITY';
+    throw error;
+  }
+  activeAnalyses += 1;
+  try {
+    const report = await runEngine(agentId);
+    try {
+      await reportRepository.saveReport(report);
+    } catch (error) {
+      logger.error('Report could not be saved', { agentId, error: error.message });
+    }
+    return report;
+  } finally {
+    activeAnalyses -= 1;
+  }
+}
 
 // Watchlist scanner'ı başlat
 initScanner(analyzeAgent);
@@ -114,7 +139,7 @@ function sendJson(res, status, body) {
   res.writeHead(status, {
     'Content-Type':             'application/json; charset=utf-8',
     'Cache-Control':            'no-store',
-    'Access-Control-Allow-Origin': process.env.CORS_ORIGIN || '*',
+    ...(process.env.CORS_ORIGIN ? { 'Access-Control-Allow-Origin': process.env.CORS_ORIGIN } : {}),
     'X-Content-Type-Options':  'nosniff',
     'X-Frame-Options':         'DENY',
     'X-XSS-Protection':        '1; mode=block',
@@ -140,7 +165,7 @@ const server = http.createServer(async (req, res) => {
   // CORS preflight
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
-      'Access-Control-Allow-Origin':  process.env.CORS_ORIGIN || '*',
+      ...(process.env.CORS_ORIGIN ? { 'Access-Control-Allow-Origin': process.env.CORS_ORIGIN } : {}),
       'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization'
     });
@@ -158,9 +183,15 @@ const server = http.createServer(async (req, res) => {
 
   // ── GET /health ──
   if (method === 'GET' && url.pathname === '/health') {
-    return sendJson(res, 200, {
-      status: 'ok', engine: 'v66', network: config.blockchain.network,
-      uptime: process.uptime(), dbEnabled: !!db.getDb()
+    const storage = await reportRepository.health();
+    return sendJson(res, storage.status === 'ok' ? 200 : 503, {
+      status: storage.status === 'ok' ? 'ok' : 'degraded',
+      engine: 'v66',
+      network: config.blockchain.network,
+      reportStore: storage.store,
+      dbEnabled: !!db.getDb(),
+      maxConcurrentAnalyses: MAX_CONCURRENT_ANALYSES,
+      uptime: process.uptime()
     });
   }
 
@@ -171,9 +202,9 @@ const server = http.createServer(async (req, res) => {
 
   // ── GET /api/quick?id= : kimlik kaydına hızlı bakış ──
   if (method === 'GET' && url.pathname === '/api/quick') {
-    const agentId = url.searchParams.get('id');
-    if (!agentId || !/^\d+$/.test(agentId) || agentId.length > AGENT_ID_MAX_LENGTH) {
-      return sendJson(res, 400, { error: 'Invalid Agent ID. Must be a number with at most 15 digits.' });
+    const agentId = normalizeAgentId(url.searchParams.get('id'));
+    if (!agentId) {
+      return sendJson(res, 400, { error: 'Invalid Agent ID. Must be a positive whole number.' });
     }
     if (!withinRateLimit(clientIp(req))) return sendJson(res, 429, { error: 'Rate limit exceeded. Try again in one minute.' });
     return sendJson(res, 200, await quickRead(agentId));
@@ -200,9 +231,12 @@ const server = http.createServer(async (req, res) => {
   // ── GET /api/history?id= ──
   if (method === 'GET' && url.pathname === '/api/history') {
     const agentId = url.searchParams.get('id');
-    if (!agentId || !/^\d+$/.test(agentId)) return sendJson(res, 400, { error: 'Invalid Agent ID' });
+    if (!isValidAgentId(agentId)) return sendJson(res, 400, { error: 'Invalid Agent ID' });
     const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 500);
-    return sendJson(res, 200, { agentId, history: db.getHistory(agentId, limit) });
+    const normalized = normalizeAgentId(agentId);
+    let reports = [];
+    try { reports = await reportRepository.listAgentReports(config.evidence.reportDir, normalized); } catch { /* kalıcı kayıt yoksa boş */ }
+    return sendJson(res, 200, { agentId: normalized, history: db.getHistory(normalized, limit), reports });
   }
 
   // ── Watchlist ──
@@ -212,7 +246,7 @@ const server = http.createServer(async (req, res) => {
       const raw = await readBody(req);
       try {
         const { agentId, label, threshold, interval } = JSON.parse(raw || '{}');
-        if (!agentId || !/^\d+$/.test(String(agentId))) return sendJson(res, 400, { error: 'Invalid agentId' });
+        if (!isValidAgentId(agentId)) return sendJson(res, 400, { error: 'Invalid agentId' });
         db.addToWatchlist(String(agentId), label || '', Number(threshold) || 70, Number(interval) || 3600);
         return sendJson(res, 200, { ok: true, agentId });
       } catch { return sendJson(res, 400, { error: 'Invalid JSON body' }); }
@@ -331,7 +365,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ── PDF rapor: GET /api/report/:agentId/pdf ──
-  const pdfMatch = url.pathname.match(/^\/api\/report\/(\d{1,15})\/pdf$/);
+  const pdfMatch = url.pathname.match(/^\/api\/report\/(\d{1,78})\/pdf$/);
   if (method === 'GET' && pdfMatch) {
     const agentId = pdfMatch[1];
     // Önce önbellekte ara
@@ -366,7 +400,7 @@ const server = http.createServer(async (req, res) => {
       const { ids, skipCache } = JSON.parse(raw || '{}');
       if (!Array.isArray(ids) || ids.length === 0) return sendJson(res, 400, { error: 'ids array required' });
       if (ids.length > 10) return sendJson(res, 400, { error: 'Max 10 IDs per batch' });
-      const invalid = ids.find(id => !/^\d+$/.test(String(id)) || String(id).length > 15);
+      const invalid = ids.find(id => !isValidAgentId(id));
       if (invalid) return sendJson(res, 400, { error: `Invalid agent ID: ${invalid}` });
 
       const results = await Promise.allSettled(
@@ -394,9 +428,9 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/live-agent') {
     if (method !== 'GET') return sendJson(res, 405, { error: 'Method Not Allowed' });
 
-    const agentId = url.searchParams.get('id');
-    if (!agentId || !/^\d+$/.test(agentId) || agentId.length > AGENT_ID_MAX_LENGTH) {
-      return sendJson(res, 400, { error: 'Invalid Agent ID. Must be a number with at most 15 digits.' });
+    const agentId = normalizeAgentId(url.searchParams.get('id'));
+    if (!agentId) {
+      return sendJson(res, 400, { error: 'Invalid Agent ID. Must be a positive whole number.' });
     }
     if (!withinRateLimit(clientIp(req))) return sendJson(res, 429, { error: 'Rate limit exceeded. Try again in one minute.' });
 
@@ -427,6 +461,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, report);
     } catch (error) {
       logger.error('Live analysis failed', { agentId, error: error.message });
+      if (error.code === 'ANALYSIS_CAPACITY') return sendJson(res, 503, { error: 'Analiz kapasitesi geçici olarak dolu. Lütfen biraz sonra tekrar deneyin.', code: 'ANALYSIS_CAPACITY' });
       return sendJson(res, 502, { error: 'Analiz başarısız oldu. Lütfen birkaç saniye bekleyip tekrar deneyin.', details: error.message });
     } finally {
       pendingAnalyses.delete(agentId);

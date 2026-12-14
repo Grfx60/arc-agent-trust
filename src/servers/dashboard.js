@@ -3,6 +3,19 @@ const fs = require("fs");
 const path = require("path");
 const config = require("../config");
 const socialCard = require("../utils/social-card");
+const reportRepository = require("../report-repository");
+const { isValidAgentId, normalizeAgentId } = require("../agent-id");
+const {
+    deriveReportGraph,
+    loadGraph,
+    loadReportDerivedGraph,
+    summarizeGraph
+} = require("../graph-data");
+const {
+    listCatalog,
+    loadState,
+    scanNextChunk
+} = require("../network-catalog");
 
 const PORT = config.servers.dashboard.port;
 const HOST = config.servers.dashboard.host;
@@ -11,6 +24,7 @@ const LIVE_API_HOST = process.env.LIVE_API_PROXY_HOST || "127.0.0.1";
 
 const PUBLIC_DIR = config.servers.dashboard.publicDir;
 const REPORT_DIR = config.evidence.reportDir;
+const GRAPH_DIR = path.resolve(__dirname, "../..");
 
 // --- Rate limiting (dashboard) ---
 const DASHBOARD_RATE_LIMIT = 200;
@@ -39,14 +53,12 @@ function clientIp(req) {
     return req.headers["x-forwarded-for"]?.split(",")[0].trim() || req.socket.remoteAddress || "unknown";
 }
 
-// --- Agent ID uzunluk sınırı ---
-const AGENT_ID_MAX_LENGTH = 15;
 
 function send(res, status, content, type) {
     res.writeHead(status, {
         "Content-Type": type,
         "Cache-Control": "no-cache",
-        "Access-Control-Allow-Origin": process.env.CORS_ORIGIN || "*",
+        ...(process.env.CORS_ORIGIN ? { "Access-Control-Allow-Origin": process.env.CORS_ORIGIN } : {}),
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         "X-XSS-Protection": "1; mode=block",
@@ -244,6 +256,10 @@ const DASHBOARD_OWNED_PATHS = new Set([
     "/api/live-agent",
     "/api/agent",
     "/api/agents",
+    "/api/archive",
+    "/api/network-agents",
+    "/api/compare",
+    "/api/graph",
     "/api/metrics",
     "/api/public-config",
     "/health"
@@ -304,7 +320,7 @@ async function renderIndex(req, pathname) {
     let title = "Arc Agent Trust | Arc üzerindeki AI agentlar için güven analizi";
     let desc = "Arc üzerindeki herhangi bir AI agentin kimlik, itibar ve doğrulama kanıtlarını kontrol edin.";
 
-    const match = pathname.match(/^\/agent\/(\d{1,15})$/);
+    const match = pathname.match(/^\/agent\/(\d{1,78})$/);
     if (match) {
         title = `Agent #${match[1]} güven raporu | Arc Agent Trust`;
         const summary = await fetchLatestSummary(match[1]);
@@ -348,14 +364,12 @@ async function renderIndex(req, pathname) {
 ==================================================
 */
 
-const server =
-    http.createServer(
-        async (req, res) => {
+async function handleRequest(req, res) {
 
             // OPTIONS preflight
             if (req.method === "OPTIONS") {
                 res.writeHead(204, {
-                    "Access-Control-Allow-Origin":  process.env.CORS_ORIGIN || "*",
+                    ...(process.env.CORS_ORIGIN ? { "Access-Control-Allow-Origin": process.env.CORS_ORIGIN } : {}),
                     "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
                     "Access-Control-Allow-Headers": "Content-Type, Authorization"
                 });
@@ -399,11 +413,7 @@ const server =
                         "id"
                     );
 
-                if (
-                    !agentId ||
-                    !/^\d+$/.test(agentId) ||
-                    agentId.length > AGENT_ID_MAX_LENGTH
-                ) {
+                if (!isValidAgentId(agentId)) {
 
                     return send(
                         res,
@@ -417,11 +427,7 @@ const server =
 
                 }
 
-                return liveAnalysis(
-                    req,
-                    res,
-                    agentId
-                );
+                return liveAnalysis(req, res, normalizeAgentId(agentId));
 
             }
 
@@ -441,11 +447,7 @@ const server =
                         "id"
                     );
 
-                if (
-                    !agentId ||
-                    !/^\d+$/.test(agentId) ||
-                    agentId.length > AGENT_ID_MAX_LENGTH
-                ) {
+                if (!isValidAgentId(agentId)) {
 
                     return send(
                         res,
@@ -493,14 +495,10 @@ const server =
 
             if (url.pathname === "/api/agents") {
                 try {
-                    const agents = fs.existsSync(REPORT_DIR)
-                        ? fs.readdirSync(REPORT_DIR)
-                            .map(file => file.match(/^agent-(?:live-)?(\d+)-.*\.json$/)?.[1])
-                            .filter(Boolean)
-                            .filter((id, index, values) => values.indexOf(id) === index)
-                            .sort((a, b) => Number(a) - Number(b))
-                        : [];
-
+                    const agents = await reportRepository.listArchivedAgents(
+                        REPORT_DIR,
+                        url.searchParams.get("q") || ""
+                    );
                     return send(
                         res,
                         200,
@@ -517,6 +515,101 @@ const server =
                 }
             }
 
+            if (url.pathname === "/api/archive") {
+                const query = url.searchParams.get("q") || "";
+                return send(
+                    res,
+                    200,
+                    JSON.stringify({
+                        agents: await reportRepository.listArchivedAgents(REPORT_DIR, query),
+                        query
+                    }),
+                    "application/json; charset=utf-8"
+                );
+            }
+
+            if (url.pathname === "/api/network-agents") {
+                try {
+                    let state = loadState(config.evidence.cacheDir);
+                    if (url.searchParams.get("refresh") === "1") {
+                        state = await scanNextChunk(config.evidence.cacheDir);
+                    }
+                    return send(
+                        res,
+                        200,
+                        JSON.stringify({
+                            source: "ARC_IDENTITY_REGISTRY",
+                            registry: config.blockchain.contracts.identityRegistry,
+                            ...listCatalog(
+                                state,
+                                url.searchParams.get("page"),
+                                url.searchParams.get("limit")
+                            )
+                        }),
+                        "application/json; charset=utf-8"
+                    );
+                } catch (error) {
+                    return send(
+                        res,
+                        502,
+                        JSON.stringify({
+                            error: "Network agent catalog unavailable.",
+                            details: error.message
+                        }),
+                        "application/json; charset=utf-8"
+                    );
+                }
+            }
+
+            if (url.pathname === "/api/compare") {
+                const ids = (url.searchParams.get("ids") || "")
+                    .split(",")
+                    .map(value => value.trim())
+                    .filter(Boolean);
+
+                if (ids.length < 2 || ids.length > 10 || ids.some(id => !isValidAgentId(id))) {
+                    return send(
+                        res,
+                        400,
+                        JSON.stringify({ error: "Provide at least two numeric agent IDs." }),
+                        "application/json; charset=utf-8"
+                    );
+                }
+
+                return send(
+                    res,
+                    200,
+                    JSON.stringify(await reportRepository.compareAgents(REPORT_DIR, ids.map(normalizeAgentId))),
+                    "application/json; charset=utf-8"
+                );
+            }
+
+            if (url.pathname === "/api/graph") {
+                const agentId = url.searchParams.get("id");
+                if (!isValidAgentId(agentId)) {
+                    return send(
+                        res,
+                        400,
+                        JSON.stringify({ error: "Invalid Agent ID" }),
+                        "application/json; charset=utf-8"
+                    );
+                }
+                const normalizedAgentId = normalizeAgentId(agentId);
+                const graph = loadGraph(GRAPH_DIR, normalizedAgentId)
+                    || loadReportDerivedGraph(REPORT_DIR, normalizedAgentId)
+                    || deriveReportGraph(await reportRepository.latestFullReport(REPORT_DIR, normalizedAgentId), normalizedAgentId);
+                const summary = summarizeGraph(graph);
+                if (!summary) {
+                    return send(
+                        res,
+                        404,
+                        JSON.stringify({ error: "No graph data found for this agent." }),
+                        "application/json; charset=utf-8"
+                    );
+                }
+                return send(res, 200, JSON.stringify(summary), "application/json; charset=utf-8");
+            }
+
             /*
             ==========================================
             HEALTH
@@ -524,11 +617,13 @@ const server =
             */
 
             if (url.pathname === "/health") {
-                return send(res, 200, JSON.stringify({
-                    status: "ok",
+                const storage = await reportRepository.health();
+                return send(res, storage.status === "ok" ? 200 : 503, JSON.stringify({
+                    status: storage.status === "ok" ? "ok" : "degraded",
                     dashboard: "v68",
                     liveApi: `http://localhost:${LIVE_API_PORT}`,
-                    network: "Arc Testnet",
+                    reportStore: storage.store,
+                    network: config.blockchain.network,
                     uptime: process.uptime()
                 }), "application/json; charset=utf-8");
             }
@@ -564,8 +659,8 @@ const server =
             */
 
             // Paylaşım kartı (PNG) ve gömülebilir rozet (SVG)
-            const cardMatch  = url.pathname.match(/^\/og\/agent\/(\d{1,15})\.png$/);
-            const badgeMatch = url.pathname.match(/^\/badge\/agent\/(\d{1,15})\.svg$/);
+            const cardMatch  = url.pathname.match(/^\/og\/agent\/(\d{1,78})\.png$/);
+            const badgeMatch = url.pathname.match(/^\/badge\/agent\/(\d{1,78})\.svg$/);
             if (cardMatch || badgeMatch) {
                 const agentId = (cardMatch || badgeMatch)[1];
                 const summary = await fetchLatestSummary(agentId);
@@ -602,7 +697,7 @@ const server =
                 url.pathname === "/" ||
                 url.pathname === "/index.html" ||
                 url.pathname === "/explore" ||
-                /^\/agent\/\d{1,15}$/.test(url.pathname)
+                /^\/agent\/\d{1,78}$/.test(url.pathname)
             ) {
                 try {
                     const page = await renderIndex(req, url.pathname === "/index.html" ? "/" : url.pathname);
@@ -730,8 +825,14 @@ const server =
                     "application/octet-stream"
             );
 
-        }
-    );
+}
+
+const server = http.createServer((req, res) => {
+    handleRequest(req, res).catch(() => {
+        if (res.headersSent) return res.destroy();
+        send(res, 503, JSON.stringify({ error: "Service temporarily unavailable.", code: "SERVICE_UNAVAILABLE" }), "application/json; charset=utf-8");
+    });
+});
 
 /*
 ==================================================

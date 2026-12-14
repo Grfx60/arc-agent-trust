@@ -203,7 +203,7 @@
     const id = String(agentId || (input && input.value) || '').trim();
     const isMain = !container || container === main;
     let quick = null;
-    if (isMain && /^\d{1,15}$/.test(id)) {
+    if (isMain && /^\d{1,78}$/.test(id)) {
       App.setLanding(false);
       if (input) input.value = id;
       lastAgentPath = '/agent/' + id;
@@ -247,9 +247,9 @@
 
   function route() {
     routing = true;
-    const m = window.location.pathname.match(/^\/agent\/(\d{1,15})\/?$/);
+    const m = window.location.pathname.match(/^\/agent\/(\d{1,78})\/?$/);
     const q = new URLSearchParams(window.location.search).get('id');
-    const id = m ? m[1] : (/^\d{1,15}$/.test(q || '') ? q : null);
+    const id = m ? m[1] : (/^\d{1,78}$/.test(q || '') ? q : null);
     if (id) {
       window.showPage('analyze');
       routing = false;

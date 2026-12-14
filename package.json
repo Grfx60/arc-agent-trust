@@ -8,11 +8,18 @@
     "start:dashboard": "node src/servers/dashboard.js",
     "start:api": "node src/servers/live-api.js",
     "start:both": "node src/servers/start.js",
-    "test": "node test/test-risk-engine-v6.js && node test/test-vercel-api.js",
+    "test": "node test/test-trust-scoring.js && node test/test-report-history.js && node test/test-report-repository.js && node test/test-calibration.js && node test/test-graph-data.js && node test/test-network-catalog.js && node test/test-concurrent-analysis.js && node test/test-local-services.js && node test/utils.js && node test/test-risk-engine-v6.js && node test/test-vercel-api.js && node test/test-admin-auth.js",
+    "test:catalog": "node test/test-network-catalog.js",
+    "test:graph": "node test/test-graph-data.js",
+    "test:history": "node test/test-report-history.js",
+    "test:scoring": "node test/test-trust-scoring.js",
+    "calibrate": "node scripts/calibrate.js",
+    "db:import-reports": "node scripts/import-reports-to-postgres.js",
+    "test:arc": "node test/test-arc.js",
     "test:risk": "node test/test-risk-engine-v6.js",
     "test:api": "node test/test-vercel-api.js",
     "analyze": "node src/engines/trust-engine.js",
-    "lint": "node --check agent-trust-v66.js && node --check api/health.js && node --check api/live-agent.js && node --check src/config.js && node --check src/logger.js && node --check src/servers/dashboard.js && node --check src/servers/live-api.js && node --check src/servers/start.js",
+    "lint": "node --check agent-trust-v66.js && node --check api/health.js && node --check api/live-agent.js && node --check api/history.js && node --check api/compare.js && node --check api/graph.js && node --check api/network-agents.js && node --check api/agents.js && node --check src/agent-id.js && node --check src/report-repository.js && node --check src/calibration.js && node --check scripts/calibrate.js && node --check scripts/import-reports-to-postgres.js && node --check src/config.js && node --check src/logger.js && node --check src/trust-scoring.js && node --check src/graph-data.js && node --check src/network-catalog.js && node --check src/servers/dashboard.js && node --check src/servers/live-api.js && node --check src/servers/start.js && node --check test/test-trust-scoring.js && node --check test/test-concurrent-analysis.js && node --check test/test-calibration.js && node --check test/test-report-repository.js && node --check test/test-local-services.js && node --check test/test-graph-data.js && node --check test/test-network-catalog.js && node --check src/db.js && node --check src/utils/admin-auth.js && node --check src/utils/social-card.js && node --check src/utils/pdf-report.js && node --check src/engines/onchain-reader.js && node --check src/engines/blacklist-engine.js && node --check src/engines/sybil-engine.js && node --check src/engines/temporal-engine.js && node --check src/engines/webhook-engine.js && node --check src/engines/validator-weight.js && node --check public/js/ui-core.js && node --check public/js/ui-views.js",
     "clean": "rm -rf .cache/ logs/ && mkdir -p logs"
   },
   "keywords": [
@@ -31,6 +38,7 @@
     "@resvg/resvg-js": "^2.6.2",
     "better-sqlite3": "^13.0.3",
     "dotenv": "^16.3.1",
+    "pg": "^8.13.0",
     "viem": "^2.55.19"
   }
 }
