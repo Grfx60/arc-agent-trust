@@ -364,6 +364,10 @@ async function renderIndex(req, pathname) {
 ==================================================
 */
 
+process.on("unhandledRejection", (reason) => {
+    console.error("unhandledRejection:", reason && reason.message ? reason.message : reason);
+});
+
 async function handleRequest(req, res) {
 
             // OPTIONS preflight

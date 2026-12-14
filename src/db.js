@@ -14,7 +14,7 @@ const fs   = require('fs');
 const DB_DIR  = process.env.DB_DIR || path.join(process.cwd(), '.db');
 const DB_PATH = path.join(DB_DIR, 'trust.db');
 
-if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true });
+try { if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true }); } catch (error) { console.error('[db] klasör oluşturulamadı:', error.message); }
 
 // better-sqlite3 yoksa graceful degradasyon
 let Database;
@@ -26,15 +26,32 @@ try {
 }
 
 let db = null;
+let dbBroken = false;
+let dbError = '';
 
+// Açılamazsa istisna fırlatmaz: veritabanı özellikleri kapanır, site çalışmaya devam eder
 function getDb() {
   if (db) return db;
-  if (!Database) return null;
-  db = new Database(DB_PATH);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
-  return db;
+  if (!Database || dbBroken) return null;
+  try {
+    db = new Database(DB_PATH);
+    db.pragma('journal_mode = WAL');
+    db.pragma('foreign_keys = ON');
+    migrate(db);
+    return db;
+  } catch (error) {
+    dbBroken = true;
+    dbError = error && error.message ? error.message : String(error);
+    db = null;
+    console.error('[db] devre dışı:', dbError);
+    return null;
+  }
+}
+
+// 'ok' | 'disabled' (modül yok) | 'error' (açılamadı)
+function status() {
+  if (!Database) return { state: 'disabled', error: 'better-sqlite3 yüklenemedi' };
+  return getDb() ? { state: 'ok', error: '' } : { state: 'error', error: dbError };
 }
 
 function migrate(db) {
@@ -306,6 +323,7 @@ function getScoreDistribution() {
 }
 
 module.exports = {
+  status,
   getDb,
   getLeaderboard,
   getScoreDistribution,

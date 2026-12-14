@@ -159,7 +159,7 @@ function readBody(req) {
 }
 
 // ── Route handler ──
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
   // CORS preflight
@@ -182,14 +182,15 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ── GET /health ──
-  if (method === 'GET' && url.pathname === '/health') {
+  if (method === 'GET' && (url.pathname === '/health' || url.pathname === '/api/health')) {
     const storage = await reportRepository.health();
     return sendJson(res, storage.status === 'ok' ? 200 : 503, {
       status: storage.status === 'ok' ? 'ok' : 'degraded',
       engine: 'v66',
       network: config.blockchain.network,
       reportStore: storage.store,
-      dbEnabled: !!db.getDb(),
+      database: db.status(),
+      dbEnabled: db.status().state === 'ok',
       maxConcurrentAnalyses: MAX_CONCURRENT_ANALYSES,
       uptime: process.uptime()
     });
@@ -469,7 +470,18 @@ const server = http.createServer(async (req, res) => {
   }
 
   return sendJson(res, 404, { error: 'Not Found' });
+}
+
+const server = http.createServer((req, res) => {
+  handleRequest(req, res).catch((error) => {
+    logger.error('İstek işlenirken hata', { path: req.url, message: error && error.message });
+    if (!res.headersSent) sendJson(res, 500, { error: 'Internal server error' });
+    else res.end();
+  });
 });
+
+process.on('unhandledRejection', (reason) => logger.error('unhandledRejection', { message: reason && reason.message ? reason.message : String(reason) }));
+process.on('uncaughtException', (error) => logger.error('uncaughtException', { message: error && error.message }));
 
 server.listen(PORT, HOST, () => logger.info('Live API ready', { url: `http://${HOST}:${PORT}` }));
 function shutdown() { server.close(() => process.exit(0)); }
