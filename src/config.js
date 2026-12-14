@@ -38,7 +38,8 @@ module.exports = {
       network:  isMainnet ? 'Arc Mainnet' : 'Arc Testnet',
       chainId:  isMainnet ? 5042 : 5042002,
       isMainnet,
-      rpcUrl: process.env.ARC_RPC_URL || (
+      // Eski/çalışmayan test ağı adresi ortam değişkeninde kalmışsa güncel adrese düş
+      rpcUrl: (process.env.ARC_RPC_URL && !/rpc\.testnet\.arc\.network/i.test(process.env.ARC_RPC_URL) && process.env.ARC_RPC_URL) || (
         isMainnet
           ? 'https://rpc.mainnet.arc.io'
           : 'https://rpc.testnet.arc.io'

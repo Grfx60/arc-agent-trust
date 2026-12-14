@@ -1,17 +1,24 @@
 /**
  * Arc Agent Trust: paylaşım kartı (PNG) ve gömülebilir rozet (SVG) üretimi.
- * PNG için @resvg/resvg-js kullanılır. Yüklenemezse `available` false olur
- * ve çağıran taraf logo görseline düşer.
+ * PNG üretimi ayrı bir alt işlemde (render-png.js) yapılır: yerel bir hata
+ * ana sunucuyu düşüremez. Üretilemezse çağıran taraf logo görseline düşer.
+ * OG_IMAGES=off ile tamamen kapatılabilir.
  */
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
-
-let Resvg = null;
-try { ({ Resvg } = require('@resvg/resvg-js')); } catch { /* isteğe bağlı bağımlılık */ }
+const { spawn } = require('child_process');
 
 const FONT_FILE = path.resolve(__dirname, '../../public/fonts/SpaceGrotesk.ttf');
-const available = Boolean(Resvg);
+const RENDER_SCRIPT = path.resolve(__dirname, 'render-png.js');
+const RENDER_TIMEOUT_MS = 8000;
+const MAX_PARALLEL_RENDERS = 2;
+
+// Modülü ana işleme yüklemeden varlığını kontrol et
+let resvgInstalled = false;
+try { require.resolve('@resvg/resvg-js'); resvgInstalled = true; } catch { /* isteğe bağlı bağımlılık */ }
+const available = process.env.OG_IMAGES !== 'off' && resvgInstalled && fs.existsSync(FONT_FILE);
 
 const COLORS = { TRUST: '#6ee7b7', REVIEW: '#fcd34d', HIGH_RISK: '#f87171', NONE: '#94a3b8' };
 const LABELS = {
@@ -91,22 +98,53 @@ function badgeSvg(agentId, summary) {
 }
 
 const pngCache = new Map();
+let activeRenders = 0;
 
-function cardPng(agentId, summary, network) {
+function renderInChild(svg) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(process.execPath, [RENDER_SCRIPT], { stdio: ['pipe', 'pipe', 'ignore'] });
+    } catch {
+      return resolve(null);
+    }
+    const out = [];
+    let size = 0;
+    let settled = false;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => { child.kill('SIGKILL'); done(null); }, RENDER_TIMEOUT_MS);
+    child.stdout.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 5 * 1024 * 1024) { child.kill('SIGKILL'); return done(null); }
+      out.push(chunk);
+    });
+    child.on('error', () => done(null));
+    child.on('close', (code) => done(code === 0 && size > 0 ? Buffer.concat(out) : null));
+    child.stdin.on('error', () => {});
+    child.stdin.end(svg);
+  });
+}
+
+async function cardPng(agentId, summary, network) {
   if (!available) return null;
   const key = `${agentId}:${(summary && summary.analyzed_at) || 'none'}:${network || ''}`;
   if (pngCache.has(key)) return pngCache.get(key);
+  if (activeRenders >= MAX_PARALLEL_RENDERS) return null;
+  activeRenders += 1;
   try {
-    const resvg = new Resvg(cardSvg(agentId, summary, network), {
-      fitTo: { mode: 'width', value: 1200 },
-      font: { fontFiles: [FONT_FILE], loadSystemFonts: false, defaultFontFamily: 'Space Grotesk' }
-    });
-    const png = resvg.render().asPng();
-    pngCache.set(key, png);
-    if (pngCache.size > 100) pngCache.delete(pngCache.keys().next().value);
+    const png = await renderInChild(cardSvg(agentId, summary, network));
+    if (png) {
+      pngCache.set(key, png);
+      if (pngCache.size > 100) pngCache.delete(pngCache.keys().next().value);
+    }
     return png;
-  } catch {
-    return null;
+  } finally {
+    activeRenders -= 1;
   }
 }
 

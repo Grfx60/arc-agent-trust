@@ -674,7 +674,7 @@ async function handleRequest(req, res) {
                     res.writeHead(200, { ...common, "Content-Type": "image/svg+xml; charset=utf-8" });
                     return res.end(socialCard.badgeSvg(agentId, summary));
                 }
-                const png = socialCard.cardPng(agentId, summary, config.blockchain.network);
+                const png = await socialCard.cardPng(agentId, summary, config.blockchain.network);
                 if (!png) {
                     res.writeHead(302, { Location: "/logo.png" });
                     return res.end();
